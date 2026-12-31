@@ -1,0 +1,104 @@
+name: Windows RDP (16GB RAM)
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration_minutes:
+        description: "Durasi sesi RDP dalam menit (maksimal ~350 menit)"
+        required: false
+        default: "340"
+
+jobs:
+  rdp:
+    runs-on: windows-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Validasi Secrets
+        shell: pwsh
+        env:
+          NGROK_AUTH_TOKEN: ${{ secrets.NGROK_AUTH_TOKEN }}
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:NGROK_AUTH_TOKEN)) {
+            Write-Error "Secret NGROK_AUTH_TOKEN belum diatur di Settings -> Secrets and variables -> Actions."
+            exit 1
+          }
+          if ([string]::IsNullOrWhiteSpace($env:RDP_PASSWORD)) {
+            Write-Error "Secret RDP_PASSWORD belum diatur di Settings -> Secrets and variables -> Actions."
+            exit 1
+          }
+
+      - name: Cek Spesifikasi Runner
+        shell: pwsh
+        run: |
+          $cs = Get-CimInstance Win32_ComputerSystem
+          $cpu = Get-CimInstance Win32_Processor
+          Write-Host "CPU: $($cpu.Name) ($($cpu.NumberOfLogicalProcessors) logical cores)"
+          Write-Host "RAM: $([math]::Round($cs.TotalPhysicalMemory / 1GB, 2)) GB"
+
+      - name: Aktifkan Remote Desktop & Atur Password
+        shell: pwsh
+        env:
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+        run: |
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name 'fDenyTSConnections' -Value 0
+          Enable-NetFirewallRule -DisplayGroup 'Remote Desktop'
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name 'UserAuthentication' -Value 1
+          net user runneradmin "$env:RDP_PASSWORD"
+
+      - name: Download & Jalankan ngrok
+        shell: pwsh
+        env:
+          NGROK_AUTH_TOKEN: ${{ secrets.NGROK_AUTH_TOKEN }}
+        run: |
+          $zipPath = "$env:TEMP\ngrok.zip"
+          $ngrokDir = "$env:TEMP\ngrok"
+          Invoke-WebRequest -Uri "https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-windows-amd64.zip" -OutFile $zipPath
+          Expand-Archive -Path $zipPath -DestinationPath $ngrokDir -Force
+          $ngrokExe = "$ngrokDir\ngrok.exe"
+
+          & $ngrokExe config add-authtoken $env:NGROK_AUTH_TOKEN
+          Start-Process -FilePath $ngrokExe -ArgumentList "tcp 3389 --log=stdout" -WindowStyle Hidden
+
+          $tunnelUrl = $null
+          for ($i = 0; $i -lt 20; $i++) {
+            Start-Sleep -Seconds 2
+            try {
+              $tunnels = Invoke-RestMethod -Uri "http://127.0.0.1:4040/api/tunnels"
+              if ($tunnels.tunnels.Count -gt 0) {
+                $tunnelUrl = $tunnels.tunnels[0].public_url
+                break
+              }
+            } catch {
+              # Tunggu API lokal ngrok siap
+            }
+          }
+
+          if (-not $tunnelUrl) {
+            Write-Error "Gagal mendapatkan alamat tunnel ngrok. Pastikan NGROK_AUTH_TOKEN valid."
+            exit 1
+          }
+
+          $address = $tunnelUrl -replace '^tcp://', ''
+          Write-Host "=========================================="
+          Write-Host "RDP Siap Digunakan!"
+          Write-Host "Alamat RDP : $address"
+          Write-Host "Username   : runneradmin"
+          Write-Host "Password   : (sesuai secret RDP_PASSWORD)"
+          Write-Host "=========================================="
+
+      - name: Pertahankan Sesi Tetap Aktif
+        shell: pwsh
+        run: |
+          $minutes = [int]"${{ github.event.inputs.duration_minutes }}"
+          if ($minutes -lt 1 -or $minutes -gt 350) {
+            $minutes = 340
+          }
+          Write-Host "Sesi RDP akan tetap aktif selama $minutes menit..."
+          for ($m = 1; $m -le $minutes; $m++) {
+            Start-Sleep -Seconds 60
+            if ($m % 30 -eq 0) {
+              Write-Host "Sesi masih berjalan ($m / $minutes menit)..."
+            }
+          }
