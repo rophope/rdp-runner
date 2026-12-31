@@ -47,7 +47,7 @@ jobs:
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name 'UserAuthentication' -Value 1
           net user runneradmin "$env:RDP_PASSWORD"
 
-      - name: Download & Jalankan cloudflared
+      - name: Download, Jalankan cloudflared & Pertahankan Sesi
         shell: pwsh
         env:
           CLOUDFLARE_TUNNEL_TOKEN: ${{ secrets.CLOUDFLARE_TUNNEL_TOKEN }}
@@ -91,9 +91,6 @@ jobs:
           Write-Host "  Password : (sesuai secret RDP_PASSWORD)"
           Write-Host "=========================================="
 
-      - name: Pertahankan Sesi Tetap Aktif
-        shell: pwsh
-        run: |
           $minutes = [int]"${{ github.event.inputs.duration_minutes }}"
           if ($minutes -lt 1 -or $minutes -gt 350) {
             $minutes = 340
@@ -101,9 +98,10 @@ jobs:
           Write-Host "Sesi RDP akan tetap aktif selama $minutes menit..."
           for ($m = 1; $m -le $minutes; $m++) {
             Start-Sleep -Seconds 60
-            $cfProc = Get-Process -Name "cloudflared" -ErrorAction SilentlyContinue
-            if (-not $cfProc) {
-              Write-Error "Proses cloudflared berhenti tidak terduga pada menit ke-$m."
+            $proc.Refresh()
+            if ($proc.HasExited) {
+              Write-Error "Proses cloudflared berhenti tidak terduga pada menit ke-$m (exit code: $($proc.ExitCode))."
+              if (Test-Path $cfLog) { Get-Content $cfLog -Tail 20 }
               exit 1
             }
             if ($m % 30 -eq 0) {
